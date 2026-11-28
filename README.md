@@ -68,6 +68,7 @@ gkeep/
 │   ├── main.dart                         # App entry point & service initialization
 │   ├── app.dart                          # MaterialApp & theme configuration
 │   ├── core/
+│   │   ├── config/supabase_config.dart   # Build-time app-level Supabase configuration
 │   │   ├── constants/keep_colors.dart    # Adaptive light/dark note colors & canvas themes
 │   │   ├── theme/app_theme.dart          # Material 3 light & dark themes
 │   │   └── utils/url_utils.dart          # URL extraction helpers
@@ -85,7 +86,7 @@ gkeep/
 │       ├── labels/                       # Label management screen
 │       ├── reminders/                    # Time & OpenStreetMap location reminder picker
 │       ├── search/                       # FTS5 search & multi-faceted filter screen
-│       └── settings/                     # Cloud Sync config, Auth & Backup/Takeout migration screen
+│       └── settings/                     # Account Auth, Cloud Sync & Backup/Takeout migration screen
 ├── supabase/
 │   └── migrations/
 │       └── 20261031000000_initial_keep_schema.sql # Postgres tables, RLS policies, Realtime & Storage bucket
@@ -109,27 +110,29 @@ flutter pub get
 flutter run
 ```
 
-### 2. Configure Supabase Cloud Sync (Optional)
-If you want multi-device synchronization and cloud media backup:
+### 2. Configure Supabase Cloud Sync (Optional — App Operator Setup)
+If you want to ship the app with multi-device synchronization and cloud media backup, you host a single shared Supabase project for all users of your app (end users only sign in or create an account with email/password):
 
-1. Create a new project on [Supabase](https://supabase.com/).
-2. Open the **SQL Editor** in your Supabase dashboard and run the migration script:
+1. Create a project on [Supabase](https://supabase.com/).
+2. Open the **SQL Editor** in your Supabase dashboard and run the migration script once:
    - [`supabase/migrations/20261031000000_initial_keep_schema.sql`](supabase/migrations/20261031000000_initial_keep_schema.sql)
-   - This creates the `notes`, `note_attachments`, and `labels` tables, enables Row-Level Security (RLS), adds tables to `supabase_realtime`, and provisions the private `keep-attachments` storage bucket.
-3. Connect the app to your Supabase project using either method:
-   - **In-App Configuration**: Open the app → tap the top-right sync/profile icon (or open **Settings, Sync & Migration** from the drawer) → enter your **Supabase Project URL** and **Supabase Anon Key** → sign up or sign in.
-   - **Compile-Time Defines**: Pass credentials at launch or build time:
-     ```bash
-     flutter run \
-       --dart-define=SUPABASE_URL=https://your-project.supabase.co \
-       --dart-define=SUPABASE_ANON_KEY=your-anon-key
-     ```
+   - This creates the `notes`, `note_attachments`, and `labels` tables, enables Row-Level Security (RLS) so each user can only access their own data, adds tables to `supabase_realtime`, and provisions the private `keep-attachments` storage bucket.
+3. Supply your project URL and publishable anon key at run/build time (either via `--dart-define` or by copying `.env.example` to `.env` and using `--dart-define-from-file=.env`):
+   ```bash
+   flutter run \
+     --dart-define=SUPABASE_URL=https://your-project.supabase.co \
+     --dart-define=SUPABASE_ANON_KEY=your-anon-key
+   ```
+   Or with a `.env` file:
+   ```bash
+   flutter run --dart-define-from-file=.env
+   ```
 
 ### 3. Build for Production (Android)
 Android release builds are pre-configured with Core Library Desugaring, MultiDex, adaptive launcher icons, and ProGuard rules for Google ML Kit:
 
 ```bash
-flutter build apk --release
+flutter build apk --release --dart-define-from-file=.env
 ```
 
 ---

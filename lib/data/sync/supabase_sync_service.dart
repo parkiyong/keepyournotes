@@ -3,9 +3,9 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../core/config/supabase_config.dart';
 import '../../domain/models/note_model.dart';
 import '../local/keep_database.dart';
 
@@ -17,7 +17,6 @@ class CloudSyncState {
   final bool isSyncing;
   final DateTime? lastSyncedAt;
   final String? errorMessage;
-  final String supabaseUrl;
 
   const CloudSyncState({
     this.isConfigured = false,
@@ -27,7 +26,6 @@ class CloudSyncState {
     this.isSyncing = false,
     this.lastSyncedAt,
     this.errorMessage,
-    this.supabaseUrl = '',
   });
 
   CloudSyncState copyWith({
@@ -40,7 +38,6 @@ class CloudSyncState {
     DateTime? lastSyncedAt,
     String? errorMessage,
     bool clearError = false,
-    String? supabaseUrl,
   }) {
     return CloudSyncState(
       isConfigured: isConfigured ?? this.isConfigured,
@@ -50,7 +47,6 @@ class CloudSyncState {
       isSyncing: isSyncing ?? this.isSyncing,
       lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
-      supabaseUrl: supabaseUrl ?? this.supabaseUrl,
     );
   }
 }
@@ -58,8 +54,6 @@ class CloudSyncState {
 /// Manages Guest-first optional Supabase Authentication, Outbox Queue Push,
 /// Last-Write-Wins (LWW) Pull, Storage media upload/download, and Realtime subscriptions.
 class SupabaseSyncService {
-  static const String _prefUrlKey = 'keep_supabase_url';
-  static const String _prefAnonKey = 'keep_supabase_anon_key';
   static const String _storageBucket = 'keep-attachments';
 
   final KeepDatabase _db;
@@ -74,7 +68,7 @@ class SupabaseSyncService {
   CloudSyncState get currentState => _state;
   Stream<CloudSyncState> get stateStream => _stateController.stream;
 
-  SupabaseSyncService(this._db);
+  SupabaseSyncService(this._db, [this._client]);
 
   void _emit(CloudSyncState next) {
     _state = next;
@@ -84,56 +78,39 @@ class SupabaseSyncService {
   }
 
   Future<void> initialize() async {
-    final prefs = await SharedPreferences.getInstance();
-    const envUrl = String.fromEnvironment('SUPABASE_URL');
-    const envKey = String.fromEnvironment('SUPABASE_ANON_KEY');
+    if (_client == null && SupabaseConfig.isConfigured) {
+      try {
+        _client = Supabase.instance.client;
+      } catch (_) {
+        // Supabase.initialize() has not been called (e.g., in unit/widget tests).
+        _client = null;
+      }
+    }
 
-    final url = (prefs.getString(_prefUrlKey) ?? envUrl).trim();
-    final anonKey = (prefs.getString(_prefAnonKey) ?? envKey).trim();
-
-    if (url.isNotEmpty && anonKey.isNotEmpty) {
-      await configureClient(url: url, anonKey: anonKey, saveToPrefs: false);
-    } else {
+    final client = _client;
+    if (client == null) {
       _emit(_state.copyWith(isConfigured: false, isAuthenticated: false));
-    }
-  }
-
-  Future<void> configureClient({
-    required String url,
-    required String anonKey,
-    bool saveToPrefs = true,
-  }) async {
-    final cleanUrl = url.trim();
-    final cleanKey = anonKey.trim();
-
-    if (cleanUrl.isEmpty || cleanKey.isEmpty) {
-      throw ArgumentError('Supabase URL and Anon Key cannot be empty.');
-    }
-
-    if (saveToPrefs) {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_prefUrlKey, cleanUrl);
-      await prefs.setString(_prefAnonKey, cleanKey);
+      return;
     }
 
     await _authSub?.cancel();
     await _realtimeChannel?.unsubscribe();
 
-    _client = SupabaseClient(cleanUrl, cleanKey);
-    final user = _client!.auth.currentUser;
+    final session = client.auth.currentSession;
+    final user = session?.user;
 
     _emit(
       _state.copyWith(
         isConfigured: true,
-        supabaseUrl: cleanUrl,
         isAuthenticated: user != null,
         userEmail: user?.email,
         userId: user?.id,
+        clearUser: user == null,
         clearError: true,
       ),
     );
 
-    _authSub = _client!.auth.onAuthStateChange.listen((data) {
+    _authSub = client.auth.onAuthStateChange.listen((data) {
       final sessionUser = data.session?.user;
       _emit(
         _state.copyWith(
@@ -157,7 +134,11 @@ class SupabaseSyncService {
     }
   }
 
-  Future<void> signUpWithEmail(String email, String password) async {
+  /// Creates an end-user account with email and password.
+  ///
+  /// Returns `true` if the user is immediately signed in, or `false` if email
+  /// confirmation is required before a session is established.
+  Future<bool> signUpWithEmail(String email, String password) async {
     final client = _requireClient();
     _emit(_state.copyWith(isSyncing: true, clearError: true));
     try {
@@ -165,20 +146,23 @@ class SupabaseSyncService {
         email: email.trim(),
         password: password,
       );
-      final user = res.user;
+      final sessionUser = res.session?.user;
       _emit(
         _state.copyWith(
           isSyncing: false,
-          isAuthenticated: user != null,
-          userEmail: user?.email,
-          userId: user?.id,
+          isAuthenticated: sessionUser != null,
+          userEmail: sessionUser?.email,
+          userId: sessionUser?.id,
+          clearUser: sessionUser == null,
         ),
       );
-      if (user != null) {
+      if (sessionUser != null) {
         await syncNow();
+        return true;
       }
+      return false;
     } catch (e) {
-      _emit(_state.copyWith(isSyncing: false, errorMessage: e.toString()));
+      _emit(_state.copyWith(isSyncing: false, errorMessage: _formatError(e)));
       rethrow;
     }
   }
@@ -191,7 +175,7 @@ class SupabaseSyncService {
         email: email.trim(),
         password: password,
       );
-      final user = res.user;
+      final user = res.session?.user ?? res.user;
       _emit(
         _state.copyWith(
           isSyncing: false,
@@ -204,7 +188,7 @@ class SupabaseSyncService {
         await syncNow();
       }
     } catch (e) {
-      _emit(_state.copyWith(isSyncing: false, errorMessage: e.toString()));
+      _emit(_state.copyWith(isSyncing: false, errorMessage: _formatError(e)));
       rethrow;
     }
   }
@@ -227,10 +211,17 @@ class SupabaseSyncService {
   SupabaseClient _requireClient() {
     if (_client == null) {
       throw StateError(
-        'Supabase is not configured yet. Please add your Supabase URL and Anon Key in Cloud Sync settings.',
+        'Cloud sync is not enabled in this build.',
       );
     }
     return _client!;
+  }
+
+  String _formatError(Object error) {
+    if (error is AuthException) {
+      return error.message;
+    }
+    return error.toString();
   }
 
   /// Performs a full bidirectional Offline-First Sync:

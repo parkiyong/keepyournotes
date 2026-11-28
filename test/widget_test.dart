@@ -8,8 +8,10 @@ import 'package:gkeep/app.dart';
 import 'package:gkeep/core/utils/url_utils.dart';
 import 'package:gkeep/data/local/keep_database.dart';
 import 'package:gkeep/data/migration/keep_migration_service.dart';
+import 'package:gkeep/data/sync/supabase_sync_service.dart';
 import 'package:gkeep/domain/models/note_model.dart';
 import 'package:gkeep/domain/services/keep_providers.dart';
+import 'package:gkeep/features/settings/settings_migration_screen.dart';
 
 void main() {
   group('KeepDatabase Offline SQLite & FTS5 Tests', () {
@@ -303,6 +305,105 @@ void main() {
       // Verify note card and inline label chip render on Home screen
       expect(find.text('Launch Prep Note'), findsOneWidget);
       expect(find.text('release'), findsOneWidget);
+    });
+
+    testWidgets(
+        'Settings screen hides developer Supabase config and handles offline-only build',
+        (WidgetTester tester) async {
+      final memoryDb = KeepDatabase.memory();
+      addTearDown(memoryDb.close);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            keepDatabaseProvider.overrideWithValue(memoryDb),
+            cloudSyncStateProvider.overrideWith(
+              (ref) => Stream.value(const CloudSyncState(isConfigured: false)),
+            ),
+          ],
+          child: const MaterialApp(home: SettingsAndMigrationScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.drag(find.byType(ListView), const Offset(0, -400));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Supabase Project URL'), findsNothing);
+      expect(find.text('Supabase Anon Key'), findsNothing);
+      expect(find.byKey(const Key('cloud_sync_unavailable_card')),
+          findsOneWidget);
+      expect(find.byKey(const Key('sync_sign_in_button')), findsNothing);
+    });
+
+    testWidgets(
+        'Settings screen shows end-user auth form when cloud sync is configured',
+        (WidgetTester tester) async {
+      final memoryDb = KeepDatabase.memory();
+      addTearDown(memoryDb.close);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            keepDatabaseProvider.overrideWithValue(memoryDb),
+            cloudSyncStateProvider.overrideWith(
+              (ref) => Stream.value(
+                const CloudSyncState(
+                  isConfigured: true,
+                  isAuthenticated: false,
+                ),
+              ),
+            ),
+          ],
+          child: const MaterialApp(home: SettingsAndMigrationScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.drag(find.byType(ListView), const Offset(0, -400));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Supabase Project URL'), findsNothing);
+      expect(find.text('Supabase Anon Key'), findsNothing);
+      expect(find.byKey(const Key('sync_email_input')), findsOneWidget);
+      expect(find.byKey(const Key('sync_password_input')), findsOneWidget);
+      expect(find.byKey(const Key('sync_sign_in_button')), findsOneWidget);
+      expect(
+          find.byKey(const Key('sync_create_account_button')), findsOneWidget);
+    });
+
+    testWidgets(
+        'Settings screen shows signed-in sync controls when authenticated',
+        (WidgetTester tester) async {
+      final memoryDb = KeepDatabase.memory();
+      addTearDown(memoryDb.close);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            keepDatabaseProvider.overrideWithValue(memoryDb),
+            cloudSyncStateProvider.overrideWith(
+              (ref) => Stream.value(
+                const CloudSyncState(
+                  isConfigured: true,
+                  isAuthenticated: true,
+                  userEmail: 'alice@example.com',
+                  userId: 'user-123',
+                ),
+              ),
+            ),
+          ],
+          child: const MaterialApp(home: SettingsAndMigrationScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.drag(find.byType(ListView), const Offset(0, -400));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Synced (alice@example.com)'), findsOneWidget);
+      expect(find.text('Sync Now'), findsOneWidget);
+      expect(find.text('Sign Out (Stay Local)'), findsOneWidget);
     });
   });
 }

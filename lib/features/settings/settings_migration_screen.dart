@@ -18,8 +18,6 @@ class SettingsAndMigrationScreen extends ConsumerStatefulWidget {
 
 class _SettingsAndMigrationScreenState
     extends ConsumerState<SettingsAndMigrationScreen> {
-  final TextEditingController _urlController = TextEditingController();
-  final TextEditingController _anonKeyController = TextEditingController();
   final TextEditingController _emailController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
   final TextEditingController _pinController = TextEditingController();
@@ -31,8 +29,6 @@ class _SettingsAndMigrationScreenState
   @override
   void initState() {
     super.initState();
-    final syncState = ref.read(supabaseSyncServiceProvider).currentState;
-    _urlController.text = syncState.supabaseUrl;
     _loadPin();
   }
 
@@ -45,32 +41,10 @@ class _SettingsAndMigrationScreenState
 
   @override
   void dispose() {
-    _urlController.dispose();
-    _anonKeyController.dispose();
     _emailController.dispose();
     _passwordController.dispose();
     _pinController.dispose();
     super.dispose();
-  }
-
-  Future<void> _saveSupabaseConfig() async {
-    try {
-      await ref.read(supabaseSyncServiceProvider).configureClient(
-            url: _urlController.text,
-            anonKey: _anonKeyController.text,
-          );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Supabase configuration saved.')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Configuration error: $e')),
-        );
-      }
-    }
   }
 
   Future<void> _exportAllData() async {
@@ -288,11 +262,11 @@ class _SettingsAndMigrationScreenState
           ),
           const Divider(height: 32),
 
-          // 4. SUPABASE CLOUD SYNC (GUEST-FIRST + OPTIONAL ACCOUNT)
+          // 4. CLOUD SYNC & ACCOUNT (GUEST-FIRST + OPTIONAL ACCOUNT)
           Row(
             children: [
               const Text(
-                'Supabase Cloud Sync',
+                'Cloud Sync & Account',
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
               ),
               const Spacer(),
@@ -311,37 +285,28 @@ class _SettingsAndMigrationScreenState
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _urlController,
-            decoration: const InputDecoration(
-              labelText: 'Supabase Project URL',
-              hintText: 'https://your-project.supabase.co',
-              border: OutlineInputBorder(),
-              isDense: true,
+          const SizedBox(height: 12),
+          if (!syncState.isConfigured) ...[
+            Card(
+              key: const Key('cloud_sync_unavailable_card'),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.cloud_off_outlined),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'Cloud sync is not enabled in this build. Your notes are safely stored locally on this device, and you can use Portable Backup above to export or transfer them.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _anonKeyController,
-            decoration: const InputDecoration(
-              labelText: 'Supabase Anon Key',
-              hintText: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...',
-              border: OutlineInputBorder(),
-              isDense: true,
-            ),
-          ),
-          const SizedBox(height: 10),
-          Align(
-            alignment: Alignment.centerRight,
-            child: OutlinedButton.icon(
-              onPressed: _saveSupabaseConfig,
-              icon: const Icon(Icons.save_outlined),
-              label: const Text('Save Supabase Endpoint'),
-            ),
-          ),
-          const SizedBox(height: 16),
-          if (syncState.isAuthenticated) ...[
+          ] else if (syncState.isAuthenticated) ...[
             Row(
               children: [
                 Expanded(
@@ -371,6 +336,7 @@ class _SettingsAndMigrationScreenState
             ),
             const SizedBox(height: 8),
             TextField(
+              key: const Key('sync_email_input'),
               controller: _emailController,
               keyboardType: TextInputType.emailAddress,
               decoration: const InputDecoration(
@@ -381,6 +347,7 @@ class _SettingsAndMigrationScreenState
             ),
             const SizedBox(height: 10),
             TextField(
+              key: const Key('sync_password_input'),
               controller: _passwordController,
               obscureText: true,
               decoration: const InputDecoration(
@@ -394,32 +361,47 @@ class _SettingsAndMigrationScreenState
               children: [
                 Expanded(
                   child: FilledButton(
-                    onPressed: () async {
-                      try {
-                        await ref
-                            .read(supabaseSyncServiceProvider)
-                            .signInWithEmail(
-                              _emailController.text,
-                              _passwordController.text,
-                            );
-                      } catch (_) {}
-                    },
+                    key: const Key('sync_sign_in_button'),
+                    onPressed: syncState.isSyncing
+                        ? null
+                        : () async {
+                            try {
+                              await ref
+                                  .read(supabaseSyncServiceProvider)
+                                  .signInWithEmail(
+                                    _emailController.text,
+                                    _passwordController.text,
+                                  );
+                            } catch (_) {}
+                          },
                     child: const Text('Sign In & Sync'),
                   ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: OutlinedButton(
-                    onPressed: () async {
-                      try {
-                        await ref
-                            .read(supabaseSyncServiceProvider)
-                            .signUpWithEmail(
-                              _emailController.text,
-                              _passwordController.text,
-                            );
-                      } catch (_) {}
-                    },
+                    key: const Key('sync_create_account_button'),
+                    onPressed: syncState.isSyncing
+                        ? null
+                        : () async {
+                            try {
+                              final signedIn = await ref
+                                  .read(supabaseSyncServiceProvider)
+                                  .signUpWithEmail(
+                                    _emailController.text,
+                                    _passwordController.text,
+                                  );
+                              if (!signedIn && context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Account created. Check your email to confirm and finish signing in.',
+                                    ),
+                                  ),
+                                );
+                              }
+                            } catch (_) {}
+                          },
                     child: const Text('Create Account'),
                   ),
                 ),
